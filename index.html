@@ -462,7 +462,8 @@ function init(){
     P.unsubs.forEach(f=>f()); P.unsubs=[]; S.loaded={}; S.user=null; S.role=null; S.err=null; clearTimeout(P.loadTimer);
     if(!u){P.uid=null;S.route='auth';S.authTab='login';render();return}
     P.uid=u.uid; S.route='loading'; render(); let firstSnap=true;
-    P.unsubs.push(P.db.doc('users/'+u.uid).onSnapshot(sn=>{
+    P.unsubs.push(P.db.doc('users/'+u.uid).onSnapshot({includeMetadataChanges:true},sn=>{
+      if(sn.metadata&&sn.metadata.hasPendingWrites)return;
       const d=sn.exists?sn.data():null;
       if(!d){ if(S.settingUp) return; S.route='noaccount'; render(); return; }
       if(d.disabled){S.route='disabled';render();return}
@@ -478,7 +479,8 @@ function ensureAdminSlot(){
 }
 function subscribe(){
   const add=f=>P.unsubs.push(f);
-  const on=(name,q,fn,quiet)=>add(q.onSnapshot(s=>{fn(s);S.loaded[name]=1;soft()},e=>{console.warn(name,e);if(quiet)return;S.err=e&&e.code==='permission-denied'?'Accès refusé à : '+name+'.':'Impossible de charger '+name+'. Vérifiez la connexion.';soft()}));
+  const gen=P.gen=(P.gen||0)+1;
+  const on=(name,q,fn,quiet,tries=0)=>add(q.onSnapshot(s=>{fn(s);S.loaded[name]=1;if(S.err&&S.loaded['véhicules'])S.err=null;soft()},e=>{console.warn(name,e);if(e&&e.code==='permission-denied'&&tries<4&&P.uid){setTimeout(()=>{if(P.gen===gen)on(name,q,fn,quiet,tries+1)},1500*(tries+1));return}if(quiet)return;S.err=e&&e.code==='permission-denied'?'Accès refusé à : '+name+'.':'Impossible de charger '+name+'. Vérifiez la connexion.';soft()}));
   const map=s=>s.docs.map(d=>({id:d.id,...d.data()}));
   const sortName=(a,b)=>(a.name||'').localeCompare(b.name||'','fr',{numeric:true});
   on('véhicules',P.db.collection('vehicles'),s=>{S.vehicles=map(s).sort(sortName);S.err=null});
@@ -679,12 +681,15 @@ async function doSignup(){
   try{
     const cred=await P.auth.createUserWithEmailAndPassword(em,pw);const uid=cred.user.uid;
     let staff=null;try{const s=await P.db.doc('staff/'+em).get();if(s.exists)staff=s.data()}catch(e){}
-    let role='employee',note='';
+    let role='employee',note='',boot=false;
     if(staff&&staff.role==='admin')role='admin';
-    if(pickedRole==='admin'&&role!=='admin')note='Cet e-mail n’est pas déclaré administrateur : compte créé comme employé. Demandez à un administrateur de vous déclarer.';
+    const BOOT_ENABLED=false;if(BOOT_ENABLED){try{const b=await P.db.doc('config/bootstrap').get();boot=!b.exists}catch(e){}}
+    if(boot){role='admin';note='Premier compte de l’application : vous êtes l’administrateur principal.'}
+    if(boot){}else if(pickedRole==='admin'&&role!=='admin')note='Cet e-mail n’est pas déclaré administrateur : compte créé comme employé. Demandez à un administrateur de vous déclarer.';
     else if(staff)note='Votre e-mail était enregistré : rôle '+(role==='admin'?'administrateur':'employé')+' appliqué.';
     const doc={name:(staff&&staff.name)||name,email:em,function:(staff&&staff.function)||'',role,createdAt:Date.now(),declared:!!staff};
-    await P.db.doc('users/'+uid).set(doc);
+    if(boot){try{const bt=P.db.batch();bt.set(P.db.doc('users/'+uid),doc);bt.set(P.db.doc('config/bootstrap'),{by:uid,at:Date.now()});await bt.commit()}catch(e){await P.db.doc('users/'+uid).set(doc)}}
+    else await P.db.doc('users/'+uid).set(doc);
     S.settingUp=false;toast(note||'Compte créé. Bienvenue !',!!(note&&pickedRole==='admin'&&role!=='admin'));
   }catch(e){S.settingUp=false;btn.disabled=false;toast(errMsg(e),true)}
 }
